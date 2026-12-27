@@ -22,6 +22,10 @@ from python_tofu.providers.gcp.models import (
     CloudRunJob,
     CloudRunService,
     CloudRunWorkerPool,
+    ComputeFirewallRule,
+    ComputeInstance,
+    ComputeNetwork,
+    ComputeSubnetwork,
     GcpProject,
     ProjectApi,
     ProjectIamMember,
@@ -41,6 +45,7 @@ from python_tofu.providers.gcp.service_names import (
     CLOUD_SQL,
     CLOUDBUILD,
     CLOUDFUNCTIONS,
+    COMPUTE,
     DEFAULT_APIS,
     EVENTARC,
     IAM,
@@ -102,6 +107,10 @@ def apis_for(stack: "GcpStack", resource: object) -> tuple[str, ...]:
     if isinstance(resource, ServiceAccountIamMember):
         # The binding is written through the IAM API on the account itself.
         return (IAM,)
+    if isinstance(
+        resource, (ComputeNetwork, ComputeSubnetwork, ComputeFirewallRule, ComputeInstance)
+    ):
+        return (COMPUTE,)
     if isinstance(resource, StorageBucket):
         return (STORAGE,)
     if isinstance(resource, BucketObject):
@@ -212,6 +221,14 @@ def _resources(stack: "GcpStack") -> Iterator[tuple[str, object]]:
         yield topic.project, topic
     for subscription in stack.pubsub_subscriptions:
         yield subscription.project, subscription
+    for network in stack.compute_networks:
+        yield network.project, network
+    for subnetwork in stack.compute_subnetworks:
+        yield subnetwork.project, subnetwork
+    for rule in stack.compute_firewall_rules:
+        yield rule.project, rule
+    for instance in stack.compute_instances:
+        yield instance.project, instance
 
 
 def required_apis(stack: "GcpStack") -> dict[str, tuple[str, ...]]:

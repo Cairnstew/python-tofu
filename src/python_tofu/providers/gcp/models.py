@@ -7,6 +7,7 @@ HCL.
 
 from __future__ import annotations
 
+import ipaddress
 import math
 from typing import Literal, Mapping
 
@@ -20,7 +21,10 @@ from python_tofu.providers.gcp.quirks import (
     CLOUD_FUNCTION_NAME_RE,
     CLOUD_RUN_MEMORY_RE,
     CLOUD_RUN_SERVICE_NAME_RE,
+    COMPUTE_NAME_RE,
+    COMPUTE_ZONE_RE,
     ENV_VAR_RE,
+    FIREWALL_PORT_RE,
     FUNCTION_MEMORY_RE,
     PROJECT_ID_RE,
     PUBSUB_NAME_RE,
@@ -1283,6 +1287,225 @@ class PubSubSubscription(TofuModel):
         return self
 
 
+class ComputeNetwork(TofuModel):
+    """A ``google_compute_network`` VPC network."""
+
+    project: str
+    name: str
+    auto_create_subnetworks: bool = False
+    routing_mode: Literal["REGIONAL", "GLOBAL"] = "REGIONAL"
+    description: str | None = None
+
+    @field_validator("name")
+    @classmethod
+    def _valid_name(cls, value: str) -> str:
+        literal_identifier(value, "name", reason="the network name becomes the HCL label.")
+        if not COMPUTE_NAME_RE.match(value):
+            raise ValueError(
+                "compute resource names must be 1-63 chars, start with a lowercase "
+                f"letter and contain only lowercase letters, digits and hyphens: {value!r}"
+            )
+        return value
+
+
+class ComputeSubnetwork(TofuModel):
+    """A ``google_compute_subnetwork`` attached to a VPC network.
+
+    Set ``stack_type = "IPV4_IPV6"`` with ``ipv6_access_type = "EXTERNAL"`` to
+    give instances in this subnet globally routable IPv6 addresses.
+    """
+
+    project: str
+    name: str
+    network: str
+    region: str = "us-central1"
+    ip_cidr_range: str
+    stack_type: Literal["IPV4_ONLY", "IPV4_IPV6", "IPV6_ONLY"] = "IPV4_ONLY"
+    ipv6_access_type: Literal["EXTERNAL", "INTERNAL"] | None = None
+    private_ip_google_access: bool = False
+    description: str | None = None
+
+    @field_validator("name")
+    @classmethod
+    def _valid_name(cls, value: str) -> str:
+        literal_identifier(value, "name", reason="the subnetwork name becomes the HCL label.")
+        if not COMPUTE_NAME_RE.match(value):
+            raise ValueError(
+                "compute resource names must be 1-63 chars, start with a lowercase "
+                f"letter and contain only lowercase letters, digits and hyphens: {value!r}"
+            )
+        return value
+
+    @field_validator("ip_cidr_range")
+    @classmethod
+    def _valid_cidr_range(cls, value: str) -> str:
+        try:
+            network = ipaddress.ip_network(value, strict=False)
+        except ValueError as exc:
+            raise ValueError(f"ip_cidr_range must be a valid CIDR range: {value!r}") from exc
+        if not isinstance(network, ipaddress.IPv4Network):
+            raise ValueError(f"ip_cidr_range must be an IPv4 CIDR range: {value!r}")
+        return value
+
+    @model_validator(mode="after")
+    def _ipv6_stack_requires_access_type(self) -> "ComputeSubnetwork":
+        if self.stack_type in ("IPV4_IPV6", "IPV6_ONLY") and self.ipv6_access_type is None:
+            raise ValueError("ipv6_access_type is required when stack_type includes IPv6")
+        if self.stack_type == "IPV4_ONLY" and self.ipv6_access_type is not None:
+            raise ValueError("ipv6_access_type is only valid when stack_type includes IPv6")
+        return self
+
+
+class FirewallAllow(TofuModel):
+    """One ``allow { protocol; ports }`` rule inside a firewall policy."""
+
+    protocol: str = Field(min_length=1)
+    ports: tuple[str, ...] = ()
+
+    @field_validator("protocol")
+    @classmethod
+    def _normalise_protocol(cls, value: str) -> str:
+        protocol = value.strip().lower()
+        if protocol not in {"tcp", "udp", "icmp", "esp", "ah", "ipip", "all"}:
+            raise ValueError(
+                f"firewall protocol must be one of tcp, udp, icmp, esp, ah, ipip, or all: {value!r}"
+            )
+        return protocol
+
+    @field_validator("ports")
+    @classmethod
+    def _valid_ports(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        for entry in value:
+            if not FIREWALL_PORT_RE.match(entry):
+                raise ValueError(f"invalid firewall port or range: {entry!r}")
+            if "-" in entry:
+                start, end = (int(part) for part in entry.split("-", 1))
+                if start > end or end > 65535:
+                    raise ValueError(f"invalid firewall port range: {entry!r}")
+            elif not 1 <= int(entry) <= 65535:
+                raise ValueError(f"invalid firewall port: {entry!r}")
+        return value
+
+    @model_validator(mode="after")
+    def _ports_only_for_tcp_udp(self) -> "FirewallAllow":
+        if self.ports and self.protocol not in ("tcp", "udp"):
+            raise ValueError("ports can only be set for tcp or udp firewall allow rules")
+        return self
+
+
+class ComputeFirewallRule(TofuModel):
+    """A ``google_compute_firewall`` rule."""
+
+    project: str
+    name: str
+    network: str
+    direction: Literal["INGRESS", "EGRESS"] = "INGRESS"
+    allow: list[FirewallAllow] = Field(min_length=1)
+    source_ranges: list[str] = Field(default_factory=list)
+    destination_ranges: list[str] = Field(default_factory=list)
+    source_tags: list[str] = Field(default_factory=list)
+    target_tags: list[str] = Field(default_factory=list)
+    priority: int = Field(default=1000, ge=0, le=65535)
+    disabled: bool = False
+    description: str | None = None
+
+    @field_validator("name")
+    @classmethod
+    def _valid_name(cls, value: str) -> str:
+        literal_identifier(value, "name", reason="the firewall name becomes the HCL label.")
+        if not COMPUTE_NAME_RE.match(value):
+            raise ValueError(
+                "compute resource names must be 1-63 chars, start with a lowercase "
+                f"letter and contain only lowercase letters, digits and hyphens: {value!r}"
+            )
+        return value
+
+    @field_validator("source_ranges", "destination_ranges")
+    @classmethod
+    def _valid_ranges(cls, value: list[str]) -> list[str]:
+        for entry in value:
+            if is_reference_template(entry):
+                continue
+            try:
+                ipaddress.ip_network(entry, strict=False)
+            except ValueError as exc:
+                raise ValueError(f"not a valid IP CIDR range: {entry!r}") from exc
+        return value
+
+    @model_validator(mode="after")
+    def _direction_ranges(self) -> "ComputeFirewallRule":
+        if self.direction == "INGRESS" and self.destination_ranges:
+            raise ValueError("destination_ranges is only valid for EGRESS rules")
+        if self.direction == "EGRESS" and self.source_ranges:
+            raise ValueError("source_ranges is only valid for INGRESS rules")
+        return self
+
+
+class ComputeInstance(TofuModel):
+    """A ``google_compute_instance`` VM with a standard persistent boot disk.
+
+    Set ``network`` or ``subnetwork`` (exactly one). The defaults target the
+    Always Free ``e2-micro`` shape: a 30 GB ``pd-standard`` boot disk and no
+    external IPv4 unless ``external_ipv4 = True``. ``external_ipv6 = True``
+    requests a ``/96`` external IPv6 range from a dual-stack subnet
+    (``stack_type = "IPV4_IPV6"``); external IPv6 addresses are not billed.
+    """
+
+    project: str
+    name: str
+    zone: str
+    machine_type: str = "e2-micro"
+    image: str = "debian-cloud/debian-12"
+    boot_disk_size_gb: int = Field(default=30, ge=10, le=65536)
+    boot_disk_type: Literal["pd-standard", "pd-balanced", "pd-ssd"] = "pd-standard"
+    network: str | None = None
+    subnetwork: str | None = None
+    stack_type: Literal["IPV4_ONLY", "IPV4_IPV6", "IPV6_ONLY"] = "IPV4_ONLY"
+    external_ipv4: bool = False
+    external_ipv6: bool = False
+    tags: list[str] = Field(default_factory=list)
+    labels: dict[str, str] = Field(default_factory=dict)
+    metadata: dict[str, str] = Field(default_factory=dict)
+    description: str | None = None
+
+    @field_validator("name")
+    @classmethod
+    def _valid_name(cls, value: str) -> str:
+        literal_identifier(value, "name", reason="the instance name becomes the HCL label.")
+        if not COMPUTE_NAME_RE.match(value):
+            raise ValueError(
+                "compute resource names must be 1-63 chars, start with a lowercase "
+                f"letter and contain only lowercase letters, digits and hyphens: {value!r}"
+            )
+        return value
+
+    @field_validator("zone")
+    @classmethod
+    def _valid_zone(cls, value: str) -> str:
+        if not COMPUTE_ZONE_RE.match(value):
+            raise ValueError(f"zone must look like a GCP zone (e.g. us-central1-a): {value!r}")
+        return value
+
+    @field_validator("machine_type", "image")
+    @classmethod
+    def _non_empty(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("must not be empty")
+        return value
+
+    @model_validator(mode="after")
+    def _network_interface_consistent(self) -> "ComputeInstance":
+        if bool(self.network) == bool(self.subnetwork):
+            raise ValueError("exactly one of network or subnetwork is required")
+        if self.stack_type == "IPV4_ONLY" and self.external_ipv6:
+            raise ValueError("external_ipv6 requires stack_type IPV4_IPV6 or IPV6_ONLY")
+        if self.stack_type == "IPV6_ONLY" and self.external_ipv4:
+            raise ValueError("external_ipv4 is not valid with stack_type IPV6_ONLY")
+        if self.stack_type == "IPV6_ONLY" and self.subnetwork is None:
+            raise ValueError("an IPv6-only instance requires a subnetwork")
+        return self
+
+
 class GcpBackendConfig(TofuModel):
     """OpenTofu state backend for the Google provider.
 
@@ -1322,7 +1545,12 @@ __all__ = [
     "CloudRunJob",
     "CloudRunService",
     "CloudRunWorkerPool",
+    "ComputeFirewallRule",
+    "ComputeInstance",
+    "ComputeNetwork",
+    "ComputeSubnetwork",
     "GCP_PRUNE_SECTIONS",
+    "FirewallAllow",
     "BucketObject",
     "GcpBackendConfig",
     "GcpProject",

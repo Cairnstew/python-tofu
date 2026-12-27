@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Compute Engine resources: `ComputeNetwork`, `ComputeSubnetwork` (dual-stack
+  IPv4/IPv6 subnets with external IPv6), `ComputeFirewallRule` +
+  `FirewallAllow`, and `ComputeInstance` (e2-micro/30 GB pd-standard defaults,
+  optional external IPv6 and external IPv4). Wired into `GcpStack`, the Nix
+  option tree (`nix/stack.nix`), API derivation (`compute.googleapis.com`),
+  `StackPart`/`compose`, and free-tier stack measurement for e2-micro hours and
+  standard persistent disks. `external_networks`/`external_subnetworks` allow
+  references to existing VPC resources.
+
 - `projects` prune section: deletes `ACTIVE` projects under the stack's
   organization that the stack does not declare. The organization comes from the
   provider project's ancestry and the sweep walks folders downward, so another

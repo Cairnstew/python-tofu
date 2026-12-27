@@ -20,6 +20,10 @@ from python_tofu.providers.gcp.models import (
     CloudRunJob,
     CloudRunService,
     CloudRunWorkerPool,
+    ComputeFirewallRule,
+    ComputeInstance,
+    ComputeNetwork,
+    ComputeSubnetwork,
     GcpBackendConfig,
     GcpProject,
     GcpProvider,
@@ -93,6 +97,10 @@ class GcpStack(BaseStack):
     pubsub_topics: list[PubSubTopic] = Field(default_factory=list)
     pubsub_subscriptions: list[PubSubSubscription] = Field(default_factory=list)
     artifact_registry_repositories: list[ArtifactRegistryRepository] = Field(default_factory=list)
+    compute_networks: list[ComputeNetwork] = Field(default_factory=list)
+    compute_subnetworks: list[ComputeSubnetwork] = Field(default_factory=list)
+    compute_firewall_rules: list[ComputeFirewallRule] = Field(default_factory=list)
+    compute_instances: list[ComputeInstance] = Field(default_factory=list)
     backend: GcpBackendConfig | None = None
     billing_budgets: list[BillingBudget] = Field(default_factory=list)
     quota_overrides: list[QuotaOverride] = Field(
@@ -122,6 +130,14 @@ class GcpStack(BaseStack):
     external_topics: list[str] = Field(
         default_factory=list,
         description="Existing Pub/Sub topics subscriptions may target without declaring them",
+    )
+    external_networks: list[str] = Field(
+        default_factory=list,
+        description="Existing VPC networks resources may reference without declaring them",
+    )
+    external_subnetworks: list[str] = Field(
+        default_factory=list,
+        description="Existing subnets instances may reference without declaring them",
     )
     google_provider_version: str = Field(
         default_factory=_default_google_provider_version,
@@ -230,6 +246,10 @@ class GcpStack(BaseStack):
             *[item.project for item in self.artifact_registry_repositories],
             *[item.project for item in self.pubsub_topics],
             *[item.project for item in self.pubsub_subscriptions],
+            *[item.project for item in self.compute_networks],
+            *[item.project for item in self.compute_subnetworks],
+            *[item.project for item in self.compute_firewall_rules],
+            *[item.project for item in self.compute_instances],
             *[item.project for item in self.quota_overrides],
         }
         # A "${...}" value is resolved by OpenTofu, not against the declared
@@ -241,6 +261,52 @@ class GcpStack(BaseStack):
                 "resources reference unknown projects: "
                 + ", ".join(missing)
                 + ". Declare them in `projects` or list them in `external_projects`."
+            )
+
+        known_networks = {item.name for item in self.compute_networks} | set(self.external_networks)
+        missing_networks = sorted(
+            {
+                item.network
+                for item in self.compute_subnetworks
+                if not is_reference_template(item.network) and item.network not in known_networks
+            }
+            | {
+                item.network
+                for item in self.compute_firewall_rules
+                if not is_reference_template(item.network) and item.network not in known_networks
+            }
+            | {
+                item.network
+                for item in self.compute_instances
+                if item.network
+                and not is_reference_template(item.network)
+                and item.network not in known_networks
+            }
+        )
+        if missing_networks:
+            raise ValueError(
+                "compute resources reference unknown networks: "
+                + ", ".join(missing_networks)
+                + ". Declare them in `compute_networks` or list them in `external_networks`."
+            )
+
+        known_subnetworks = {item.name for item in self.compute_subnetworks} | set(
+            self.external_subnetworks
+        )
+        missing_subnetworks = sorted(
+            {
+                item.subnetwork
+                for item in self.compute_instances
+                if item.subnetwork
+                and not is_reference_template(item.subnetwork)
+                and item.subnetwork not in known_subnetworks
+            }
+        )
+        if missing_subnetworks:
+            raise ValueError(
+                "compute instances reference unknown subnetworks: "
+                + ", ".join(missing_subnetworks)
+                + ". Declare them in `compute_subnetworks` or list them in `external_subnetworks`."
             )
 
         known_buckets = {bucket.name for bucket in self.buckets} | set(self.external_buckets)
@@ -382,6 +448,18 @@ class GcpStack(BaseStack):
             duplicates = sorted({name for name in names if names.count(name) > 1})
             if duplicates:
                 raise ValueError(f"duplicate Pub/Sub {label} names: {duplicates}")
+
+        compute_collections: tuple[tuple[list[Any], str], ...] = (
+            (self.compute_networks, "compute network"),
+            (self.compute_subnetworks, "compute subnetwork"),
+            (self.compute_firewall_rules, "compute firewall rule"),
+            (self.compute_instances, "compute instance"),
+        )
+        for collection, label in compute_collections:
+            names = [item.name for item in collection]
+            duplicates = sorted({name for name in names if names.count(name) > 1})
+            if duplicates:
+                raise ValueError(f"duplicate {label} names: {duplicates}")
 
         seen_objects: set[tuple[str, str]] = set()
         for item in self.bucket_objects:

@@ -27,6 +27,10 @@ from python_tofu.providers.gcp.stack import GcpStack
 
 # Free Tier Cloud Storage only applies in these regions.
 FREE_STORAGE_LOCATIONS = frozenset({"us-east1", "us-west1", "us-central1"})
+# Free Tier Compute Engine e2-micro and standard PD only apply in these regions.
+FREE_COMPUTE_REGIONS = frozenset({"us-east1", "us-west1", "us-central1"})
+# Conservative 30-day month (matches live measurement).
+_HOURS_PER_MONTH = 720.0
 
 _GCP_FREE_TIER_LIMITS: tuple[Limit, ...] = (
     # Storage
@@ -142,7 +146,28 @@ def measure_usage(stack: GcpStack) -> Usage:
         for bucket in stack.buckets
         if bucket.location.lower() in FREE_STORAGE_LOCATIONS
     )
-    return usage.add("gcp.storage.standard_gb", eligible_storage_gb)
+    usage = usage.add("gcp.storage.standard_gb", eligible_storage_gb)
+
+    compute_instances = [
+        instance
+        for instance in stack.compute_instances
+        if instance.zone.rsplit("-", 1)[0] in FREE_COMPUTE_REGIONS
+    ]
+    eligible_e2_micro = [
+        instance for instance in compute_instances if instance.machine_type == "e2-micro"
+    ]
+    eligible_standard_disk_gb = sum(
+        instance.boot_disk_size_gb
+        for instance in compute_instances
+        if instance.boot_disk_type == "pd-standard"
+    )
+    usage = usage.add("gcp.compute.e2_micro_hours", _HOURS_PER_MONTH * len(eligible_e2_micro))
+    return usage.add("gcp.compute.standard_pd_gb", eligible_standard_disk_gb)
 
 
-__all__ = ["FREE_STORAGE_LOCATIONS", "GCP_FREE_TIER", "measure_usage"]
+__all__ = [
+    "FREE_COMPUTE_REGIONS",
+    "FREE_STORAGE_LOCATIONS",
+    "GCP_FREE_TIER",
+    "measure_usage",
+]
