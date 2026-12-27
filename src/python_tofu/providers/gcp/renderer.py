@@ -1102,7 +1102,8 @@ def _compute_instance_block(instance: ComputeInstance, stack: "GcpStack") -> Blo
             Attr("subnetwork", _compute_subnetwork_reference(stack, instance.subnetwork))
         )
     else:
-        assert instance.network is not None
+        if instance.network is None:
+            raise RenderError("compute instance requires a network or subnetwork")
         interface_items.append(Attr("network", _compute_network_reference(stack, instance.network)))
     interface_items.append(Attr("stack_type", instance.stack_type))
     if instance.external_ipv4:
