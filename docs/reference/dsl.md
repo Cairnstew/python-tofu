@@ -39,6 +39,10 @@ through the IAM Credentials API. The source identity needs
 | `cloud_run_jobs` | `list[CloudRunJob]` | `[]` | Batch jobs (runners) |
 | `cloud_run_worker_pools` | `list[CloudRunWorkerPool]` | `[]` | Pull-based background workers |
 | `artifact_registry_repositories` | `list[ArtifactRegistryRepository]` | `[]` | Docker image repositories |
+| `compute_networks` | `list[ComputeNetwork]` | `[]` | VPC networks |
+| `compute_subnetworks` | `list[ComputeSubnetwork]` | `[]` | Subnets (IPv4-only or dual-stack with external IPv6) |
+| `compute_firewall_rules` | `list[ComputeFirewallRule]` | `[]` | VPC firewall rules |
+| `compute_instances` | `list[ComputeInstance]` | `[]` | Compute Engine VMs |
 | `pubsub_topics` | `list[PubSubTopic]` | `[]` | Pub/Sub topics |
 | `pubsub_subscriptions` | `list[PubSubSubscription]` | `[]` | Pull and push subscriptions |
 | `quota_overrides` | `list[QuotaOverride]` | `[]` | Service Usage ceilings the cloud enforces (see below) |
@@ -48,6 +52,8 @@ through the IAM Credentials API. The source identity needs
 | `external_projects` | `list[str]` | `[]` | Existing projects resources may reference |
 | `external_buckets` | `list[str]` | `[]` | Existing buckets objects may target |
 | `external_topics` | `list[str]` | `[]` | Existing Pub/Sub topics subscriptions may target |
+| `external_networks` | `list[str]` | `[]` | Existing VPC networks compute resources may reference |
+| `external_subnetworks` | `list[str]` | `[]` | Existing subnets instances may reference |
 | `required_version` | `str` | `">= 1.6.0"` | OpenTofu version constraint |
 | `google_provider_version` | `str` | `"~> 7.0"` | Google provider constraint; Nix builds set it from `nix/provider-versions.nix` via `PYTHON_TOFU_GOOGLE_PROVIDER_VERSION` |
 | `usage_estimates` | `dict[str, float]` | `{}` | Monthly usage per limit key for free-tier checks (see [limits](limits.md)) |
@@ -285,6 +291,7 @@ stack = GcpStack(
 | Cloud Run service / job / worker pool | `run` (+ `iam` when an invoker is granted, `secretmanager` for secrets, `storage` for GCS volumes, `sqladmin` for Cloud SQL volumes) |
 | Cloud Run function | `cloudfunctions`, `cloudbuild`, `run`, `eventarc`, `artifactregistry`, `storage`, `pubsub`, `logging` (+ `secretmanager` for secrets) |
 | Pub/Sub topic / subscription | `pubsub` (+ `iam`/`cloudresourcemanager` for dead letters and push OIDC, `run` for push) |
+| Compute network / subnetwork / firewall / instance | `compute` |
 
 Only projects the stack owns are touched: the provider project and anything in
 `projects`. Resources pointing at `external_projects` never enable APIs there.
@@ -559,6 +566,73 @@ Read them back with `python-tofu output`:
 ```bash
 python-tofu output --workdir .tofu/pubsub --no-json
 ```
+
+## Compute Engine
+
+`ComputeNetwork` creates a custom-mode VPC network (`auto_create_subnetworks =
+false` by default). `ComputeSubnetwork` attaches to it; setting `stack_type =
+"IPV4_IPV6"` with `ipv6_access_type = "EXTERNAL"` gives instances in the subnet
+globally routable IPv6 addresses. `ComputeFirewallRule` creates a
+`google_compute_firewall` rule with one or more `FirewallAllow` entries
+(`allow=[FirewallAllow(protocol="tcp", ports=("22",))]`). `ComputeInstance`
+creates a VM with a standard persistent boot disk and either `network` or
+`subnetwork` (exactly one).
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `project` | `str` | required | Project owning the resource |
+| `name` | `str` | required | Compute resource name (also the HCL label source) |
+| `zone` | `str` | required (instance) | Zone, e.g. `us-central1-a` |
+| `machine_type` | `str` | `"e2-micro"` | Compute machine type |
+| `image` | `str` | `"debian-cloud/debian-12"` | Boot disk image |
+| `boot_disk_size_gb` | `int` | `30` | Boot disk size |
+| `boot_disk_type` | `str` | `"pd-standard"` | `pd-standard` is the free-tier disk |
+| `network` / `subnetwork` | `str` | exactly one | Network/subnet reference or declared name |
+| `stack_type` | `str` | `"IPV4_ONLY"` | `IPV4_ONLY`, `IPV4_IPV6`, or `IPV6_ONLY` |
+| `external_ipv4` | `bool` | `false` | Attach an external IPv4 (`access_config {}`, billed hourly) |
+| `external_ipv6` | `bool` | `false` | Attach a `/96` external IPv6 (`ipv6_access_config`, not billed) |
+| `tags` / `labels` / `metadata` | list/map | `{}` | Instance tags, labels and metadata |
+
+`ComputeSubnetwork` accepts the matching `stack_type` and `ipv6_access_type`
+(`EXTERNAL` or `INTERNAL`); IPv6 types require `ipv6_access_type`.
+`ComputeFirewallRule` fields: `network`, `direction` (`INGRESS` default),
+`allow` (non-empty `FirewallAllow` list), `source_ranges`, `destination_ranges`,
+`source_tags`, `target_tags`, `priority` (1000), `disabled`, `description`.
+
+```python
+from python_tofu import (
+    ComputeFirewallRule, ComputeInstance, ComputeNetwork, ComputeSubnetwork,
+    FirewallAllow, GcpProvider, GcpStack,
+)
+
+PROJECT = "my-project"
+stack = GcpStack(
+    provider=GcpProvider(project=PROJECT, region="us-central1"),
+    compute_networks=[ComputeNetwork(project=PROJECT, name="gateway-vpc")],
+    compute_subnetworks=[ComputeSubnetwork(
+        project=PROJECT, name="gateway-subnet", network="gateway-vpc",
+        region="us-central1", ip_cidr_range="10.99.0.0/24",
+        stack_type="IPV4_IPV6", ipv6_access_type="EXTERNAL",
+    )],
+    compute_firewall_rules=[ComputeFirewallRule(
+        project=PROJECT, name="gateway-ssh", network="gateway-vpc",
+        allow=[FirewallAllow(protocol="tcp", ports=("22",))],
+        source_ranges=["::/0"], target_tags=["gateway"],
+    )],
+    compute_instances=[ComputeInstance(
+        project=PROJECT, name="gateway", zone="us-central1-a",
+        subnetwork="gateway-subnet", stack_type="IPV4_IPV6",
+        external_ipv6=True, tags=["gateway"],
+    )],
+)
+```
+
+`e2-micro` instances and `pd-standard` boot disks in `us-central1`/`us-east1`/
+`us-west1` count toward the free-tier compute limits in stack mode, matching
+the live Cloud Asset Inventory measurement. External IPv4 is deliberately not
+modelled as a free-tier limit (it is billed hourly); keep `external_ipv4=False`
+for a free-tier gateway, or set it explicitly when a public IPv4 endpoint is
+required.
 
 ## Cloud Run
 

@@ -28,6 +28,12 @@ SECRET_NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,255}$")
 ARTIFACT_REPO_ID_RE = re.compile(r"^[a-z][a-z0-9._-]{1,62}$")
 VOLUME_NAME_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 PUBSUB_NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9._~+%-]{2,254}$")
+#: Compute Engine resource name (network, subnetwork, firewall, instance).
+COMPUTE_NAME_RE = re.compile(r"^[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$")
+#: Compute Engine zone, e.g. ``us-central1-a``.
+COMPUTE_ZONE_RE = re.compile(r"^[a-z]+-[a-z]+\d+-[a-z]$")
+#: Compute Engine firewall port or inclusive range, e.g. ``22`` or ``1000-2000``.
+FIREWALL_PORT_RE = re.compile(r"^[0-9]{1,5}(?:-[0-9]{1,5})?$")
 #: A Google API service name, e.g. ``compute.googleapis.com``.
 SERVICE_NAME_RE = re.compile(r"^[a-z][a-z0-9-]*\.googleapis\.com$")
 #: A Service Usage quota limit id: a dimension path such as ``/project/region``.

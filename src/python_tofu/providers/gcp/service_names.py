@@ -21,6 +21,7 @@ CLOUD_BILLING = "cloudbilling.googleapis.com"
 BILLING_BUDGETS = "billingbudgets.googleapis.com"
 SECRET_MANAGER = "secretmanager.googleapis.com"  # nosec B105 - API service name, not a secret
 CLOUD_SQL = "sqladmin.googleapis.com"
+COMPUTE = "compute.googleapis.com"
 CLOUD_ASSET = "cloudasset.googleapis.com"
 LOGGING = "logging.googleapis.com"
 MONITORING = "monitoring.googleapis.com"
@@ -54,6 +55,7 @@ __all__ = [
     "CLOUDFUNCTIONS",
     "CLOUD_RESOURCE_MANAGER",
     "CLOUD_SQL",
+    "COMPUTE",
     "DEFAULT_APIS",
     "EVENTARC",
     "IAM",

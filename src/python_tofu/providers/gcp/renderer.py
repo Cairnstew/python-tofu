@@ -25,6 +25,10 @@ from python_tofu.providers.gcp.models import (
     CloudRunJob,
     CloudRunService,
     CloudRunWorkerPool,
+    ComputeFirewallRule,
+    ComputeInstance,
+    ComputeNetwork,
+    ComputeSubnetwork,
     GcpProject,
     Probe,
     ProjectApi,
@@ -1012,6 +1016,136 @@ def _cloud_run_job_block(job: CloudRunJob, stack: "GcpStack") -> Block:
     )
 
 
+def _compute_network_reference(stack: "GcpStack", value: str) -> str | Raw:
+    if not is_reference_template(value):
+        for network in stack.compute_networks:
+            if network.name == value:
+                return Raw(f"google_compute_network.net_{slug(network.name)}.name")
+    return value
+
+
+def _compute_subnetwork_reference(stack: "GcpStack", value: str) -> str | Raw:
+    if not is_reference_template(value):
+        for subnetwork in stack.compute_subnetworks:
+            if subnetwork.name == value:
+                return Raw(f"google_compute_subnetwork.subnet_{slug(subnetwork.name)}.name")
+    return value
+
+
+def _compute_network_block(network: ComputeNetwork) -> Block:
+    return Block(
+        "resource",
+        ("google_compute_network", f"net_{slug(network.name)}"),
+        body(
+            Attr("project", network.project),
+            Attr("name", network.name),
+            Attr("auto_create_subnetworks", network.auto_create_subnetworks),
+            Attr("routing_mode", network.routing_mode),
+            attr("description", network.description),
+        ),
+    )
+
+
+def _compute_subnetwork_block(subnetwork: ComputeSubnetwork, stack: "GcpStack") -> Block:
+    return Block(
+        "resource",
+        ("google_compute_subnetwork", f"subnet_{slug(subnetwork.name)}"),
+        body(
+            Attr("project", subnetwork.project),
+            Attr("name", subnetwork.name),
+            Attr("network", _compute_network_reference(stack, subnetwork.network)),
+            Attr("region", subnetwork.region),
+            Attr("ip_cidr_range", subnetwork.ip_cidr_range),
+            Attr("stack_type", subnetwork.stack_type),
+            attr("ipv6_access_type", subnetwork.ipv6_access_type),
+            Attr("private_ip_google_access", subnetwork.private_ip_google_access),
+            attr("description", subnetwork.description),
+        ),
+    )
+
+
+def _compute_firewall_block(rule: ComputeFirewallRule, stack: "GcpStack") -> Block:
+    allow_blocks = [
+        Block(
+            "allow",
+            body=body(
+                Attr("protocol", entry.protocol),
+                attr("ports", list(entry.ports) or None),
+            ),
+        )
+        for entry in rule.allow
+    ]
+    return Block(
+        "resource",
+        ("google_compute_firewall", f"fw_{slug(rule.name)}"),
+        body(
+            Attr("project", rule.project),
+            Attr("name", rule.name),
+            Attr("network", _compute_network_reference(stack, rule.network)),
+            Attr("direction", rule.direction),
+            Attr("priority", rule.priority),
+            attr("source_ranges", list(rule.source_ranges) or None),
+            attr("destination_ranges", list(rule.destination_ranges) or None),
+            attr("source_tags", list(rule.source_tags) or None),
+            attr("target_tags", list(rule.target_tags) or None),
+            attr("disabled", rule.disabled or None),
+            attr("description", rule.description),
+            *allow_blocks,
+        ),
+    )
+
+
+def _compute_instance_block(instance: ComputeInstance, stack: "GcpStack") -> Block:
+    interface_items: list[Attr | Block] = []
+    if instance.subnetwork is not None:
+        interface_items.append(
+            Attr("subnetwork", _compute_subnetwork_reference(stack, instance.subnetwork))
+        )
+    else:
+        if instance.network is None:
+            raise RenderError("compute instance requires a network or subnetwork")
+        interface_items.append(Attr("network", _compute_network_reference(stack, instance.network)))
+    interface_items.append(Attr("stack_type", instance.stack_type))
+    if instance.external_ipv4:
+        interface_items.append(Block("access_config"))
+    if instance.external_ipv6:
+        interface_items.append(
+            Block(
+                "ipv6_access_config",
+                body=body(Attr("network_tier", "PREMIUM")),
+            )
+        )
+
+    return Block(
+        "resource",
+        ("google_compute_instance", f"vm_{slug(instance.name)}"),
+        body(
+            Attr("project", instance.project),
+            Attr("name", instance.name),
+            Attr("zone", instance.zone),
+            Attr("machine_type", instance.machine_type),
+            attr("tags", list(instance.tags) or None),
+            attr("labels", instance.labels or None),
+            attr("metadata", instance.metadata or None),
+            attr("description", instance.description),
+            Block(
+                "boot_disk",
+                body=body(
+                    Block(
+                        "initialize_params",
+                        body=body(
+                            Attr("image", instance.image),
+                            Attr("size", instance.boot_disk_size_gb),
+                            Attr("type", instance.boot_disk_type),
+                        ),
+                    )
+                ),
+            ),
+            Block("network_interface", body=body(*interface_items)),
+        ),
+    )
+
+
 class GcpRenderer(BaseRenderer[GcpStack]):
     """Write ``versions.tf``, ``providers.tf``, ``main.tf`` and ``.gitignore``."""
 
@@ -1115,6 +1249,44 @@ class GcpRenderer(BaseRenderer[GcpStack]):
                     stack,
                     _service_account_project(stack, sa_binding.service_account),
                     sa_binding,
+                )
+            )
+
+        for network in stack.compute_networks:
+            address = f"google_compute_network.net_{slug(network.name)}"
+            require_unique(seen, address, f"compute network {network.name!r}")
+            blocks.append(
+                _with_api_deps(_compute_network_block(network), stack, network.project, network)
+            )
+
+        for subnetwork in stack.compute_subnetworks:
+            address = f"google_compute_subnetwork.subnet_{slug(subnetwork.name)}"
+            require_unique(seen, address, f"compute subnetwork {subnetwork.name!r}")
+            blocks.append(
+                _with_api_deps(
+                    _compute_subnetwork_block(subnetwork, stack),
+                    stack,
+                    subnetwork.project,
+                    subnetwork,
+                )
+            )
+
+        for rule in stack.compute_firewall_rules:
+            address = f"google_compute_firewall.fw_{slug(rule.name)}"
+            require_unique(seen, address, f"compute firewall rule {rule.name!r}")
+            blocks.append(
+                _with_api_deps(_compute_firewall_block(rule, stack), stack, rule.project, rule)
+            )
+
+        for instance in stack.compute_instances:
+            address = f"google_compute_instance.vm_{slug(instance.name)}"
+            require_unique(seen, address, f"compute instance {instance.name!r}")
+            blocks.append(
+                _with_api_deps(
+                    _compute_instance_block(instance, stack),
+                    stack,
+                    instance.project,
+                    instance,
                 )
             )
 

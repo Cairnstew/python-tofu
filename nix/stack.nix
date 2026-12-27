@@ -156,6 +156,18 @@ in
       description = "Existing topics subscriptions may target without declaring them.";
     };
 
+    external_networks = mkOption {
+      type = types.listOf types.str;
+      default = [ ];
+      description = "Existing VPC networks compute resources may reference without declaring them.";
+    };
+
+    external_subnetworks = mkOption {
+      type = types.listOf types.str;
+      default = [ ];
+      description = "Existing subnets instances may reference without declaring them.";
+    };
+
     # ── resource sections ─────────────────────────────────────────────
     projects = section "`google_project` resources, keyed by project id.";
     billing_budgets = section "`google_billing_budget` resources, keyed by display name.";
@@ -172,6 +184,10 @@ in
     pubsub_topics = section "`google_pubsub_topic` resources, keyed by topic name.";
     pubsub_subscriptions = section "`google_pubsub_subscription` resources, keyed by name.";
     artifact_registry_repositories = section "Artifact Registry repositories, keyed by repository id.";
+    compute_networks = section "`google_compute_network` resources, keyed by network name.";
+    compute_subnetworks = section "`google_compute_subnetwork` resources, keyed by subnet name.";
+    compute_firewall_rules = section "`google_compute_firewall` resources, keyed by rule name.";
+    compute_instances = section "`google_compute_instance` resources, keyed by instance name.";
     quota_overrides = section ''
       Service Usage consumer quota overrides (ceilings the cloud enforces),
       keyed by a local name. Applied by the `quota` command, not rendered as
@@ -198,6 +214,8 @@ in
     external_projects = config.external_projects;
     external_buckets = config.external_buckets;
     external_topics = config.external_topics;
+    external_networks = config.external_networks;
+    external_subnetworks = config.external_subnetworks;
 
     projects = withIdentity "project_id" config.projects;
     billing_budgets = withIdentity "display_name" config.billing_budgets;
@@ -215,6 +233,10 @@ in
     pubsub_subscriptions = withIdentity "name" config.pubsub_subscriptions;
     artifact_registry_repositories =
       withIdentity "repository_id" config.artifact_registry_repositories;
+    compute_networks = withIdentity "name" config.compute_networks;
+    compute_subnetworks = withIdentity "name" config.compute_subnetworks;
+    compute_firewall_rules = withIdentity "name" config.compute_firewall_rules;
+    compute_instances = withIdentity "name" config.compute_instances;
     quota_overrides = plain config.quota_overrides;
     outputs = withIdentity "name" config.outputs;
   }

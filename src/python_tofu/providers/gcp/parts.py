@@ -20,6 +20,10 @@ from python_tofu.providers.gcp.models import (
     CloudRunJob,
     CloudRunService,
     CloudRunWorkerPool,
+    ComputeFirewallRule,
+    ComputeInstance,
+    ComputeNetwork,
+    ComputeSubnetwork,
     GcpProject,
     ProjectApi,
     ProjectIamMember,
@@ -55,9 +59,15 @@ class StackPart:
     pubsub_topics: Sequence[PubSubTopic] = ()
     pubsub_subscriptions: Sequence[PubSubSubscription] = ()
     artifact_registry_repositories: Sequence[ArtifactRegistryRepository] = ()
+    compute_networks: Sequence[ComputeNetwork] = ()
+    compute_subnetworks: Sequence[ComputeSubnetwork] = ()
+    compute_firewall_rules: Sequence[ComputeFirewallRule] = ()
+    compute_instances: Sequence[ComputeInstance] = ()
     external_projects: Sequence[str] = ()
     external_buckets: Sequence[str] = ()
     external_topics: Sequence[str] = ()
+    external_networks: Sequence[str] = ()
+    external_subnetworks: Sequence[str] = ()
     outputs: Sequence[Output] = ()
 
     def __post_init__(self) -> None:
@@ -90,11 +100,23 @@ _ADDRESS: dict[str, Callable[[Any], str]] = {
     "artifact_registry_repositories": lambda item: (
         f"Artifact Registry repo {item.repository_id!r} in {item.project!r}"
     ),
+    "compute_networks": lambda item: f"compute network {item.name!r} in {item.project!r}",
+    "compute_subnetworks": lambda item: f"compute subnetwork {item.name!r} in {item.project!r}",
+    "compute_firewall_rules": lambda item: (
+        f"compute firewall rule {item.name!r} in {item.project!r}"
+    ),
+    "compute_instances": lambda item: f"compute instance {item.name!r} in {item.project!r}",
     "outputs": lambda item: f"output {item.name!r}",
 }
 
 #: Sections whose values are plain strings; they are merged without duplicates.
-_EXTERNALS = ("external_projects", "external_buckets", "external_topics")
+_EXTERNALS = (
+    "external_projects",
+    "external_buckets",
+    "external_topics",
+    "external_networks",
+    "external_subnetworks",
+)
 
 
 def compose(*parts: StackPart) -> dict[str, list[Any]]:
